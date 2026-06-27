@@ -1,6 +1,7 @@
 from __future__ import annotations
 import re
 import base64
+import asyncio
 from typing import TYPE_CHECKING
 from agent.events import AgentEventType
 from client.response import StreamEventType
@@ -105,34 +106,50 @@ class VoiceSession:
         print(f"[PROCESS] target_language={target_language} transcript='{transcript[:50]}...'")
         buffer = ""        # current sentence accumulator (for punctuation detection)
         tts_buffer = ""    # multi-sentence accumulator (to avoid stopping at every period)
+        text_buffer = ""   # text buffer synced with TTS — only yielded alongside audio
 
         async for event in self.agent.run(transcript):
             if event.type == AgentEventType.TEXT_DELTA:
                 token = event.data["content"]
                 buffer += token
                 tts_buffer += token
-                yield {"type": "text", "content": token}
+                text_buffer += token
 
-                # Send accumulated text to TTS only when we have a good chunk
-                # (avoids stopping and restarting at every period)
-                if re.search(r"[.!?]\s*$", buffer):
-                    if len(tts_buffer.strip()) >= 60:
-                        text_to_speak = tts_buffer.strip()
-                        tts_buffer = ""
-                        buffer = ""
-                        if text_to_speak:
-                            translated = await self._translate_to(text_to_speak, target_language)
-                            await self.tts.send_text(translated)
-                            await self.tts.flush()
-                            async for audio_bytes in self._drain_tts():
-                                yield {"type": "audio", "content": audio_bytes}
-                    else:
-                        # Small sentence — reset buffer but keep accumulating in tts_buffer
-                        buffer = ""
+                total_len = len(tts_buffer.strip())
+
+                # Process when we have a sentence boundary AND enough chars,
+                # OR when text has accumulated enough without any punctuation
+                has_punct = bool(re.search(r"[.!?]\s*$", buffer))
+                should_process = (
+                    (has_punct and total_len >= 15) or
+                    (total_len >= 40 and " " in buffer)  # force-flush long runs without punctuation
+                )
+
+                if should_process:
+                    text_to_speak = tts_buffer.strip()
+                    chunk_text = text_buffer.strip()
+                    tts_buffer = ""
+                    buffer = ""
+                    text_buffer = ""
+                    if text_to_speak:
+                        # Yield text immediately — don't wait for audio to reduce perceived latency
+                        if chunk_text:
+                            yield {"type": "text", "content": chunk_text + " "}
+                        translated = await self._translate_to(text_to_speak, target_language)
+                        await self.tts.send_text(translated)
+                        await self.tts.flush()
+                        async for audio_bytes in self._drain_tts():
+                            yield {"type": "audio", "content": audio_bytes}
+                elif has_punct:
+                    # Small sentence — reset buffer but keep accumulating in tts_buffer
+                    buffer = ""
 
         # Flush remaining text from both buffers
         remaining = tts_buffer.strip() or buffer.strip()
         if remaining:
+            chunk_text = text_buffer.strip()
+            if chunk_text:
+                yield {"type": "text", "content": chunk_text}
             translated = await self._translate_to(remaining, target_language)
             await self.tts.send_text(translated)
             await self.tts.flush()

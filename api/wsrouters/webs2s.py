@@ -39,7 +39,7 @@ def detect_language(text: str) -> str | None:
     return None
 
 
-@router.websocket("/audio")
+@router.websocket("/consultaudio")
 async def audio_stream(ws: WebSocket):
     token = None
 
@@ -276,7 +276,10 @@ async def audio_stream(ws: WebSocket):
             while True:
                 try:
                     transcript = await transcript_queue.get()
+                except asyncio.CancelledError:
+                    break
 
+                try:
                     if active_response_task and not active_response_task.done():
                         print("Interrupting active speaking block for new phrase...")
                         active_response_task.cancel()
@@ -292,11 +295,11 @@ async def audio_stream(ws: WebSocket):
                     active_response_task = asyncio.create_task(
                         generate_and_send_response(transcript)
                     )
+                    transcript_queue.task_done()
                 except asyncio.CancelledError:
                     break
                 except Exception as e:
                     logger.error(f"Queue orchestration failure: {e}")
-                finally:
                     transcript_queue.task_done()
 
         # Initialize simultaneous task execution workers
