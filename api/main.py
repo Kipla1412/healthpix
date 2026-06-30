@@ -11,6 +11,7 @@ from agent.agent import Agent
 from config.config import Config
 # from api.routers.agent import router as agent_router
 from api.wsrouters.webs2s import router as websocket_router
+from speechtospeech.hybrid.websocket_handler import router as diarization_router
 from fastapi.middleware.cors import CORSMiddleware
 import asyncio
 import time
@@ -146,6 +147,7 @@ def create_app():
 
     # app.include_router(agent_router, prefix="/api")
     app.include_router(websocket_router)
+    app.include_router(diarization_router)
 
     
     return app
